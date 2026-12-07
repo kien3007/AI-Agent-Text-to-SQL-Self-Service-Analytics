@@ -15,15 +15,15 @@
 | **Dual-Model LLM** | Qwen2.5-72B (suy luận) + Qwen2.5-Coder-32B (sinh SQL, temp=0) |
 | **Three-Tier Memory** | Short-term (phân loại lỗi) · Temporary (Bellman pruning) · Long-term (DAIL-SQL few-shot) |
 | **Self-Correction Loop** | Tự phát hiện và sửa lỗi SQL tối đa 3 lần qua 5-layer validator |
-| **HITL Gate** | Chặn truy vấn chi phí lớn (>1M rows, >500 MB), yêu cầu Admin duyệt |
+| **HITL Gate** | Tạm dừng truy vấn chi phí lớn (>1M rows, >500 MB); chỉ chủ phiên hoặc Admin được duyệt, chỉ Admin được sửa SQL (và SQL sửa phải qua lại validator) |
 | **SSE Streaming UI** | Nhật ký suy nghĩ Agent phát trực tiếp lên giao diện qua Server-Sent Events |
 | **ELT Pipeline** | Nạp dữ liệu Full-refresh / Incremental từ MSSQL, PostgreSQL, MySQL, SQLite vào DuckDB |
 | **Airflow Orchestration** | DAG `@daily`: Ingest → dbt Run → dbt Test → Qdrant Sync → SLA Audit |
 | **Data Lineage** | Đồ thị nguồn gốc dữ liệu: Raw → Staging → Mart → Metrics → Consumers |
 | **Data Quality** | Tự động kiểm định không null, unique, FK, range qua dbt test |
-| **RBAC Auth** | JWT + Supabase, phân quyền `admin` / `analyst`, ẩn cột sensitive |
+| **RBAC Auth** | JWT + Supabase, phân quyền `admin` / `analyst` (role chỉ đọc từ claim do server kiểm soát), mật khẩu local băm PBKDF2 |
 | **Auto-Bootstrap** | Tự động crawl schema CSDL bất kỳ → sinh YAML config + dbt models + Qdrant index |
-| **Benchmark Suite** | Đánh giá Exact Match, Execution Match qua 22 test cases tự động |
+| **Benchmark Suite** | 30 câu hỏi vàng: Execution Accuracy (so tập kết quả với gold SQL), guardrail, phát hiện câu hỏi mơ hồ, latency; báo cáo ghi rõ chạy bằng LLM thật hay bộ luật fallback |
 
 ---
 
@@ -222,7 +222,7 @@ project-root/
 │   ├── data/
 │   │   └── long_term_memory.json      # Persisted Good/Bad Plans
 │   │
-│   └── tests/                         # 22 test files (pytest)
+│   └── tests/                         # pytest (cô lập DuckDB/state tạm qua conftest.py)
 │       ├── test_agent_graph.py
 │       ├── test_api_endpoints.py
 │       ├── test_plan_validator.py
@@ -305,11 +305,13 @@ Hỗ trợ bất kỳ OpenAI-compatible API: **vLLM · Ollama · Together AI · 
 
 | Endpoint | Method | Mô tả |
 |----------|--------|-------|
-| `/chat/query` | POST | Gửi câu hỏi, nhận response đồng bộ |
-| `/chat/stream` | GET | SSE stream nhật ký suy nghĩ Agent |
-| `/chat/hitl/{session_id}/decision` | POST | Gửi quyết định HITL (approve/reject) |
-| `/chat/history/{session_id}` | GET | Lịch sử hội thoại |
-| `/chat/feedback` | POST | Đánh giá chất lượng (👍/👎) → học vào LongTermMemory |
+| `/chat` | POST | Gửi câu hỏi, nhận response đồng bộ |
+| `/chat/stream` | POST | SSE stream nhật ký suy nghĩ Agent |
+| `/chat/hitl` | POST | Quyết định HITL `{session_id, approved, sql_override?}` (chủ phiên/admin) |
+| `/chat/feedback` | POST | Đánh giá chất lượng (👍/👎) → học vào LongTermMemory (cần đăng nhập) |
+
+> Tất cả endpoint (trừ `/auth/token`, `/auth/register`, `/auth/config`, `/health`) yêu cầu `Authorization: Bearer <token>`.
+> Các endpoint thay đổi hệ thống (connect/ingest/dbt/quality run/benchmark run/switch domain) yêu cầu role `admin`.
 
 ### `/api/domains`
 
@@ -395,7 +397,6 @@ APP_PORT=8000
 CORS_ORIGINS=http://localhost:3000
 
 # HITL GUARDRAILS
-HITL_SCAN_TABLETS_THRESHOLD=50
 HITL_ROW_COUNT_THRESHOLD=1000000
 HITL_ESTIMATED_BYTES_MB_THRESHOLD=500
 
@@ -409,26 +410,37 @@ SUPABASE_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long
 ## 🛡️ Bảo mật & Guardrails
 
 ### Pre-execution Security
-Chặn DDL/DML ngay tại `intent_node` trước bất kỳ xử lý nào:
+Chặn câu hỏi chứa lệnh DDL/DML ngay tại `intent_node` trước bất kỳ xử lý nào:
 ```
 DROP TABLE · DELETE FROM · TRUNCATE · ALTER TABLE · UPDATE SET · INSERT INTO
 → risk_level = "BLOCKED" → kết thúc ngay lập tức
 ```
 
-### 5-Layer Plan Validator
+### 5-Layer Plan Validator (AST — sqlglot)
 ```
-Layer 1  Grammar & Read-Only       → Block DDL/DML keywords
-Layer 2  Cartesian Product         → Block JOIN thiếu ON clause
-Layer 3  Fan-Trap                  → Warn SUM/COUNT trên 1-N joins
-Layer 4  Column Existence          → Reject unknown columns (tiếng Việt)
-Layer 5  EXPLAIN Dry-Run           → Ước tính cost, trigger HITL
+Layer 1  Read-Only Whitelist   → Đúng 1 câu SELECT/WITH; chặn DDL/DML, COPY/ATTACH/PRAGMA/SET/INSTALL,
+                                 SELECT INTO, hàm đọc file/mạng (read_csv, glob, pg_read_file, xp_cmdshell...)
+Layer 2  Cartesian Product     → Chặn JOIN thiếu ON/USING trên bảng vật lý
+Layer 3  Fan-Trap              → Cảnh báo SUM/COUNT trên quan hệ 1-N
+Layer 4  Column Existence      → Đối chiếu metadata thật của warehouse, gợi ý tên cột gần đúng
+Layer 5  EXPLAIN Dry-Run       → Ước tính số dòng / MB quét, kích hoạt HITL
 ```
+
+### Defense-in-depth khi thực thi
+- DuckDB: kết nối truy vấn mở `read_only=True` **và** `enable_external_access=false` (chặn `COPY ... TO`, `ATTACH`, đọc file).
+- CSDL ngoài (SQLAlchemy): transaction `READ ONLY` (Postgres/MySQL), `PRAGMA query_only` (SQLite), luôn rollback.
+  Khuyến nghị dùng tài khoản DB chỉ có quyền đọc trong connection URL.
+
+### Cấu hình bắt buộc khi `APP_ENV=production`
+- `JWT_SECRET_KEY` / `SUPABASE_JWT_SECRET` ngẫu nhiên ≥ 32 ký tự (app từ chối khởi động nếu dùng giá trị mặc định).
+- `CORS_ORIGINS` liệt kê domain cụ thể (không chấp nhận `*`).
+- `ADMIN_PASSWORD` / `ANALYST_PASSWORD` để khởi tạo tài khoản; `ADMIN_EMAILS` cho admin qua Supabase.
 
 ### RBAC
 | Role | Quyền |
 |------|-------|
-| `admin` | Toàn quyền, xem sensitive columns, approve HITL, quản lý domains |
-| `analyst` | Chỉ đọc, ẩn cột `is_sensitive: true` |
+| `admin` | Toàn quyền: quản lý domain/kết nối/ingest/dbt, chạy benchmark, duyệt & sửa SQL tại HITL |
+| `analyst` | Truy vấn dữ liệu, duyệt HITL cho phiên của chính mình; hạn mức `DAILY_QUERY_BUDGET` truy vấn/ngày |
 
 ---
 
@@ -441,7 +453,7 @@ make logs          # Xem logs backend
 make build         # Build backend Docker image
 make load-data     # Nạp dữ liệu Parquet vào DuckDB (3.5M records)
 make benchmark     # Chạy evaluation benchmark
-make test          # Chạy pytest (22 test files)
+make test          # Chạy pytest (dùng DuckDB tạm, không đụng data/warehouse.duckdb)
 make supabase-up   # Khởi động Supabase self-hosted
 make supabase-down # Dừng Supabase
 ```
@@ -464,7 +476,7 @@ make supabase-down # Dừng Supabase
 | **Auth** | Supabase self-hosted, JWT, PyJWT |
 | **Graph Algorithm** | NetworkX (Minimum Steiner Tree) |
 | **NLP** | Vietnamese normalizer, Business Glossary |
-| **Testing** | pytest, 22 test modules |
+| **Testing** | pytest (unit + API + security regression) |
 
 ---
 

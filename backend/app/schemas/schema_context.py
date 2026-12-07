@@ -25,6 +25,7 @@ class SchemaContext(BaseModel):
     Ngữ cảnh Schema Linking thu gọn và chính xác (hỗ trợ cả 1 bảng lẫn đa bảng có quan hệ JOIN),
     cung cấp cho Dual-Model LLM (Qwen 3 Planner + Qwen 2.5-Coder).
     """
+    domain_id: Optional[str] = Field(None, description="Domain của ngữ cảnh — dùng để định tuyến đúng warehouse khi kiểm định/EXPLAIN")
     selected_tables: List[str] = Field(default_factory=list, description="Danh sách các bảng liên quan tham gia truy vấn")
     table_name: str = Field("main_table", description="Tên bảng dữ liệu chính (alias tương thích ngược)")
     join_paths: List[str] = Field(default_factory=list, description="Các mệnh đề JOIN ... ON ... được thuật toán Steiner Tree suy luận")

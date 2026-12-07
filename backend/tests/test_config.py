@@ -27,7 +27,7 @@ class TestConfigManagement(unittest.TestCase):
 
     def test_hitl_threshold_defaults(self):
         """Xác nhận các ngưỡng an toàn Human-In-The-Loop đã được cấu hình."""
-        self.assertGreaterEqual(settings.HITL_SCAN_TABLETS_THRESHOLD, 10)
+        self.assertGreaterEqual(settings.HITL_ESTIMATED_BYTES_MB_THRESHOLD, 1)
         self.assertGreaterEqual(settings.HITL_ROW_COUNT_THRESHOLD, 100000)
 
     def test_custom_env_override(self):

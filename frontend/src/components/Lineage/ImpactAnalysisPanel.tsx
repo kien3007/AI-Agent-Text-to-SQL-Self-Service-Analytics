@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   Zap,
   AlertTriangle,
@@ -122,7 +123,7 @@ export default function ImpactAnalysisPanel({
       if (column && column.trim()) {
         url += `&column=${encodeURIComponent(column.trim())}`;
       }
-      const res = await fetch(url);
+      const res = await fetchWithAuth(url);
       if (!res.ok) {
         let msg = `Không thể phân tích tác động (${res.status})`;
         try {

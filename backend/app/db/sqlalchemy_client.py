@@ -7,13 +7,18 @@ Hỗ trợ kết nối và truy vấn đa cơ sở dữ liệu qua SQLAlchemy:
 - ClickHouse, Snowflake, SQL Server và bất kỳ dialect nào có SQLAlchemy driver.
 """
 
+import re
 import logging
+from contextlib import contextmanager
 from typing import Dict, Any, List, Tuple, Optional
 import sqlalchemy
 from sqlalchemy import create_engine, text, inspect
 from app.db.base_client import BaseDatabaseClient
 
 logger = logging.getLogger("SQLAlchemyClient")
+
+# Ánh xạ tên dialect SQLAlchemy -> sqlglot
+_SQLGLOT_DIALECTS = {"mssql": "tsql", "postgresql": "postgres", "mariadb": "mysql"}
 
 
 class SQLAlchemyClient(BaseDatabaseClient):
@@ -24,6 +29,7 @@ class SQLAlchemyClient(BaseDatabaseClient):
         self.default_schema = default_schema
         self.engine = create_engine(connection_url, pool_pre_ping=True, **kwargs)
         self.dialect_name = self.engine.dialect.name.lower()
+        self.sql_dialect = _SQLGLOT_DIALECTS.get(self.dialect_name, self.dialect_name)
 
     def get_tables(self, schema: Optional[str] = None) -> List[str]:
         """Lấy toàn bộ tên bảng và view trong database (hỗ trợ schema trong MSSQL/PostgreSQL)."""
@@ -58,38 +64,71 @@ class SQLAlchemyClient(BaseDatabaseClient):
             logger.error(f"Lỗi lấy danh sách bảng qua SQLAlchemy: {e}")
             return []
 
-    def execute_query(self, sql: str, max_rows: int = 1000) -> Tuple[List[str], List[Tuple]]:
-        """Thực thi câu truy vấn SQL an toàn (chỉ đọc) và trả về (columns, rows)."""
-        cleaned_sql = sql.strip().rstrip(";")
+    @contextmanager
+    def _readonly_connection(self):
+        """
+        Kết nối trong transaction chỉ-đọc (khi dialect hỗ trợ) và LUÔN rollback khi kết thúc,
+        để mọi thay đổi lọt qua guardrail cũng không được commit.
+        Lưu ý: nên cấu hình connection URL bằng tài khoản DB chỉ có quyền đọc (defense-in-depth).
+        """
         with self.engine.connect() as conn:
+            try:
+                if self.dialect_name in ("postgresql", "mysql", "mariadb"):
+                    conn.execute(text("SET TRANSACTION READ ONLY"))
+                elif self.dialect_name == "sqlite":
+                    conn.execute(text("PRAGMA query_only = ON"))
+            except Exception as e:
+                logger.debug(f"Không bật được chế độ read-only cho {self.dialect_name}: {e}")
+            try:
+                yield conn
+            finally:
+                conn.rollback()
+
+    def execute_query(self, sql: str, max_rows: int = 1000) -> Tuple[List[str], List[Tuple]]:
+        """Thực thi câu truy vấn SQL chỉ đọc và trả về (columns, rows)."""
+        cleaned_sql = sql.strip().rstrip(";")
+        with self._readonly_connection() as conn:
             result = conn.execute(text(cleaned_sql))
             cols = list(result.keys())
             rows = result.fetchmany(max_rows)
             return cols, [tuple(r) for r in rows]
 
     def execute_query_dict(self, sql: str, max_rows: int = 1000) -> List[Dict[str, Any]]:
-        """Thực thi truy vấn và trả về danh sách dictionary."""
+        """Thực thi truy vấn chỉ đọc và trả về danh sách dictionary."""
         cleaned_sql = sql.strip().rstrip(";")
-        with self.engine.connect() as conn:
+        with self._readonly_connection() as conn:
             result = conn.execute(text(cleaned_sql))
             rows = result.mappings().fetchmany(max_rows)
             return [dict(r) for r in rows]
 
-    def explain_query(self, sql: str) -> str:
-        """Thực thi EXPLAIN kế hoạch truy vấn tương ứng dialect."""
+    def explain_query(self, sql: str) -> Dict[str, Any]:
+        """EXPLAIN kế hoạch truy vấn theo dialect, trả về dict thống nhất với DuckDBClient."""
         cleaned_sql = sql.strip().rstrip(";")
+        base = {"success": True, "cardinality": 0, "bytes_scanned": 0, "raw_explain": ""}
         if "mssql" in self.dialect_name:
-            return "EXPLAIN plan is validated via SQLAlchemy connection."
-        explain_cmd = f"EXPLAIN {cleaned_sql}"
+            # SQL Server không hỗ trợ EXPLAIN; chỉ kiểm tra biên dịch bằng SET PARSEONLY không khả dụng qua pymssql
+            base["raw_explain"] = "EXPLAIN không hỗ trợ trên SQL Server; bỏ qua ước tính chi phí."
+            return base
         try:
-            with self.engine.connect() as conn:
-                res = conn.execute(text(explain_cmd)).fetchall()
-                lines = []
-                for r in res:
-                    lines.append(str(r[0]) if len(r) == 1 else " | ".join(str(v) for v in r))
-                return "\n".join(lines)
+            with self._readonly_connection() as conn:
+                res = conn.execute(text(f"EXPLAIN {cleaned_sql}")).fetchall()
+            lines = [str(r[0]) if len(r) == 1 else " | ".join(str(v) for v in r) for r in res]
+            explain_text = "\n".join(lines)
+            m = re.search(r"rows=(\d+)", explain_text)
+            base["cardinality"] = int(m.group(1)) if m else 0
+            base["raw_explain"] = explain_text[:2000]
+            return base
         except Exception as e:
-            return f"EXPLAIN not supported or failed: {e}"
+            return {"success": False, "error": str(e), "cardinality": 0, "bytes_scanned": 0, "raw_explain": ""}
+
+    def get_columns(self, table_name: str, schema: Optional[str] = None) -> Optional[List[str]]:
+        """Lấy danh sách cột của bảng qua SQLAlchemy Inspector."""
+        try:
+            cols = inspect(self.engine).get_columns(table_name, schema=schema or self.default_schema)
+            return [c["name"] for c in cols] or None
+        except Exception as e:
+            logger.debug(f"Không lấy được cột của bảng {table_name}: {e}")
+            return None
 
     def get_distinct_categories(
         self,

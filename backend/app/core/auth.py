@@ -5,96 +5,190 @@ Xác thực danh tính bằng Supabase Auth JWT (HS256), hỗ trợ:
   - Tự động verify chữ ký JWT từ Supabase Bearer token (Stateless, < 1ms)
   - Trích xuất metadata người dùng: user_id (UUID), email, role ("admin" | "analyst"), display_name
   - Proxy endpoints: POST /api/auth/token và POST /api/auth/register kết nối trực tiếp với GoTrue
-  - Chế độ Fallback thông minh: hỗ trợ môi trường dev/offline và test cases tự động
+  - Fallback registry cục bộ (backend/data/users.json, mật khẩu băm PBKDF2) cho dev/offline
+
+Nguyên tắc bảo mật:
+  - Role CHỈ được đọc từ claim do server kiểm soát (`app_metadata.role` hoặc claim `role` cấp cao nhất).
+    `user_metadata` do chính người dùng tự sửa được trên Supabase nên KHÔNG BAO GIỜ dùng để cấp quyền.
+  - Ở APP_ENV=production, ứng dụng từ chối khởi động nếu JWT secret là giá trị mặc định / quá ngắn.
+  - Danh sách admin cấu hình qua biến môi trường ADMIN_EMAILS (phân tách bằng dấu phẩy), không hardcode.
 """
 import os
 import json
+import hmac
+import base64
+import hashlib
+import secrets
 import logging
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 
 import httpx
-from fastapi import Depends, HTTPException, status, APIRouter, Security
+from fastapi import Depends, HTTPException, APIRouter
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 logger = logging.getLogger("auth")
 
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+IS_PRODUCTION = APP_ENV == "production"
+
 # --------------------------------------------------------------------------
 # Supabase & JWT Configuration
 # --------------------------------------------------------------------------
 SUPABASE_URL = os.getenv("SUPABASE_URL", "http://localhost:54321").rstrip("/")
-SUPABASE_JWT_SECRET = os.getenv(
-    "SUPABASE_JWT_SECRET",
-    os.getenv("JWT_SECRET_KEY", "super-secret-jwt-token-with-at-least-32-characters-long")
-)
+
+_INSECURE_SECRETS = {
+    "",
+    "super-secret-jwt-token-with-at-least-32-characters-long",
+    "change-me-to-a-random-64-char-secret-in-production",
+}
+
+
+def _resolve_jwt_secret() -> str:
+    secret = os.getenv("SUPABASE_JWT_SECRET") or os.getenv("JWT_SECRET_KEY") or ""
+    if secret in _INSECURE_SECRETS or len(secret) < 32:
+        if IS_PRODUCTION:
+            raise RuntimeError(
+                "JWT secret không an toàn (để trống, quá ngắn hoặc là giá trị mặc định công khai). "
+                "Đặt SUPABASE_JWT_SECRET hoặc JWT_SECRET_KEY ngẫu nhiên >= 32 ký tự trước khi chạy production."
+            )
+        if not secret:
+            # Dev không cấu hình gì: sinh secret ngẫu nhiên thay vì dùng chuỗi công khai.
+            logger.warning(
+                "JWT secret chưa được cấu hình — dùng secret ngẫu nhiên tạm thời "
+                "(token mất hiệu lực khi khởi động lại server)."
+            )
+            return secrets.token_hex(32)
+        # Dev dùng secret mặc định (vd. Supabase self-hosted local): cho phép nhưng cảnh báo.
+        logger.warning("JWT secret đang là giá trị mặc định/công khai — chỉ chấp nhận ở môi trường dev.")
+    return secret
+
+
+SUPABASE_JWT_SECRET = _resolve_jwt_secret()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = int(os.getenv("JWT_EXPIRE_HOURS", "24"))
 
-# Danh sách email/username mặc định có đặc quyền Admin
-ADMIN_IDENTIFIERS: List[str] = [
-    "admin",
-    "admin-01",
-    "admin-02",
-    "kien3007",
-    "kiennguyen300703",
-    "kiennguyen300703@gmail.com",
-    "admin@xomdata.com",
-    "admin@local.host"
+# Email được cấp quyền admin khi đăng nhập qua Supabase (cấu hình qua env, không hardcode).
+ADMIN_EMAILS: List[str] = [
+    e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
 ]
 
 # --------------------------------------------------------------------------
-# Fallback Dev User Registry (Hỗ trợ chạy test offline khi Docker chưa bật)
+# Password hashing (PBKDF2-SHA256, stdlib — không thêm dependency)
 # --------------------------------------------------------------------------
-_USERS_FILE = os.path.join(
+_PBKDF2_ITERATIONS = 310_000
+_HASH_PREFIX = "pbkdf2_sha256"
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _PBKDF2_ITERATIONS)
+    return "$".join([
+        _HASH_PREFIX,
+        str(_PBKDF2_ITERATIONS),
+        base64.b64encode(salt).decode(),
+        base64.b64encode(digest).decode(),
+    ])
+
+
+def verify_password(password: str, stored: str) -> bool:
+    if not stored or not stored.startswith(_HASH_PREFIX + "$"):
+        return False
+    try:
+        _, iters, salt_b64, hash_b64 = stored.split("$", 3)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), base64.b64decode(salt_b64), int(iters)
+        )
+        return hmac.compare_digest(digest, base64.b64decode(hash_b64))
+    except Exception:
+        return False
+
+
+# --------------------------------------------------------------------------
+# Fallback local user registry (dev/offline khi Supabase không chạy)
+# --------------------------------------------------------------------------
+_USERS_FILE = os.getenv("AUTH_USERS_FILE") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "data", "users.json"
 )
+_registry_lock = threading.Lock()
 
-_DEFAULT_USERS: Dict[str, Dict[str, Any]] = {
-    "kien3007": {
-        "password": "password123",
-        "role":     "admin",
-        "display_name": "Kien Nguyen",
-        "user_id":  "admin-02",
-        "email":    "kiennguyen300703@gmail.com"
-    },
-    os.getenv("ANALYST_USERNAME", "analyst"): {
-        "password": os.getenv("ANALYST_PASSWORD", "analyst123"),
-        "role":     "analyst",
-        "display_name": "Analyst",
-        "user_id":  "analyst-01",
-        "email":    "analyst@local.host"
-    },
-    os.getenv("ADMIN_USERNAME", "admin"): {
-        "password": os.getenv("ADMIN_PASSWORD", "admin123"),
-        "role":     "admin",
-        "display_name": "Administrator",
-        "user_id":  "admin-01",
-        "email":    "admin@local.host"
-    },
-}
+
+def _seed_users() -> Dict[str, Dict[str, Any]]:
+    """
+    Tài khoản khởi tạo khi chưa có users.json.
+    Mật khẩu lấy từ ADMIN_PASSWORD / ANALYST_PASSWORD. Ở production, nếu không cấu hình thì
+    KHÔNG tạo tài khoản mặc định (tránh mật khẩu đoán được).
+    """
+    seeds: Dict[str, Dict[str, Any]] = {}
+    specs = [
+        ("ADMIN_USERNAME", "admin", "ADMIN_PASSWORD", "admin123", "admin", "Administrator", "admin-01"),
+        ("ANALYST_USERNAME", "analyst", "ANALYST_PASSWORD", "analyst123", "analyst", "Analyst", "analyst-01"),
+    ]
+    for user_env, user_def, pw_env, pw_dev, role, display, uid in specs:
+        password = os.getenv(pw_env)
+        if not password:
+            if IS_PRODUCTION:
+                continue
+            password = pw_dev
+            logger.warning(f"{pw_env} chưa đặt — dùng mật khẩu dev mặc định cho '{os.getenv(user_env, user_def)}'.")
+        username = os.getenv(user_env, user_def)
+        seeds[username] = {
+            "password_hash": hash_password(password),
+            "role": role,
+            "display_name": display,
+            "user_id": uid,
+            "email": f"{username}@local.host",
+        }
+    return seeds
 
 
 def _load_user_registry() -> Dict[str, Dict[str, Any]]:
-    if os.path.exists(_USERS_FILE):
+    """Đọc registry; tự động băm lại các mật khẩu plaintext của phiên bản cũ."""
+    with _registry_lock:
+        if not os.path.exists(_USERS_FILE):
+            registry = _seed_users()
+            _write_registry(registry)
+            return registry
         try:
             with open(_USERS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                registry = json.load(f)
         except Exception as e:
             logger.warning(f"Không thể đọc users.json: {e}")
-    return dict(_DEFAULT_USERS)
+            return {}
+
+        migrated = False
+        for record in registry.values():
+            plain = record.pop("password", None)
+            if plain is not None and not record.get("password_hash"):
+                record["password_hash"] = hash_password(plain)
+                migrated = True
+            elif plain is not None:
+                migrated = True
+        if migrated:
+            logger.info("Đã migrate mật khẩu plaintext trong users.json sang PBKDF2.")
+            _write_registry(registry)
+        return registry
+
+
+def _write_registry(registry: Dict[str, Dict[str, Any]]) -> None:
+    os.makedirs(os.path.dirname(_USERS_FILE), exist_ok=True)
+    tmp = _USERS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(registry, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, _USERS_FILE)
 
 
 def _save_user_registry(registry: Dict[str, Dict[str, Any]]):
-    os.makedirs(os.path.dirname(_USERS_FILE), exist_ok=True)
-    try:
-        with open(_USERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(registry, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.error(f"Không thể lưu users.json: {e}")
+    with _registry_lock:
+        try:
+            _write_registry(registry)
+        except Exception as e:
+            logger.error(f"Không thể lưu users.json: {e}")
 
 
 # --------------------------------------------------------------------------
@@ -131,62 +225,57 @@ class TokenResponse(BaseModel):
 
 
 # --------------------------------------------------------------------------
-# JWT Decoding & Verification
+# JWT
 # --------------------------------------------------------------------------
 def _create_access_token(payload: Dict[str, Any]) -> str:
     """Sinh JWT token ký bằng SUPABASE_JWT_SECRET (tương thích Supabase GoTrue)."""
-    try:
-        import jwt as _jwt
-    except ImportError:
-        raise RuntimeError("Cần cài đặt 'PyJWT': pip install PyJWT")
+    import jwt as _jwt
 
-    expire = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRE_HOURS)
+    now = datetime.now(timezone.utc)
     data = {
         "aud": "authenticated",
         "role": payload.get("role", "authenticated"),
         **payload,
-        "exp": expire,
-        "iat": datetime.now(timezone.utc)
+        "exp": now + timedelta(hours=JWT_EXPIRE_HOURS),
+        "iat": now,
     }
     return _jwt.encode(data, SUPABASE_JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
 def _decode_access_token(token: str) -> Dict[str, Any]:
-    """
-    Giải mã và xác thực chữ ký JWT.
-    Hỗ trợ cả JWT do Supabase GoTrue phát hành và JWT nội bộ.
-    """
+    """Giải mã và xác thực chữ ký JWT (Supabase GoTrue hoặc JWT nội bộ)."""
+    import jwt as _jwt
+    from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
+
     try:
-        import jwt as _jwt
-        from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
-    except ImportError:
-        raise RuntimeError("Cần cài đặt 'PyJWT': pip install PyJWT")
-
-    # Thử giải mã bằng SUPABASE_JWT_SECRET
-    secrets_to_try = [SUPABASE_JWT_SECRET]
-    fallback_secret = os.getenv("JWT_SECRET_KEY")
-    if fallback_secret and fallback_secret not in secrets_to_try:
-        secrets_to_try.append(fallback_secret)
-
-    last_error = None
-    for secret in secrets_to_try:
-        try:
-            return _jwt.decode(
-                token,
-                secret,
-                algorithms=[JWT_ALGORITHM],
-                options={"verify_aud": False}
-            )
-        except ExpiredSignatureError:
-            raise HTTPException(status_code=401, detail="Token đã hết hạn. Vui lòng đăng nhập lại.")
-        except InvalidTokenError as err:
-            last_error = err
-
-    raise HTTPException(status_code=403, detail=f"Token không hợp lệ hoặc chữ ký sai: {last_error}")
+        return _jwt.decode(
+            token,
+            SUPABASE_JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_aud": False},
+        )
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token đã hết hạn. Vui lòng đăng nhập lại.")
+    except InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Token không hợp lệ.")
 
 
 create_access_token = _create_access_token
 decode_access_token = _decode_access_token
+
+
+def _resolve_role(payload: Dict[str, Any]) -> str:
+    """Xác định role chỉ từ các claim do server kiểm soát."""
+    app_metadata = payload.get("app_metadata") or {}
+    top_role = payload.get("role")
+    app_role = app_metadata.get("role")
+
+    if top_role == "service_role" or "admin" in (top_role, app_role):
+        return "admin"
+    email = (payload.get("email") or "").lower()
+    if email and email in ADMIN_EMAILS:
+        return "admin"
+    return "analyst"
 
 
 # --------------------------------------------------------------------------
@@ -198,10 +287,7 @@ security = HTTPBearer(auto_error=False)
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> UserContext:
-    """
-    FastAPI Dependency: Trích xuất UserContext từ Authorization Bearer Token.
-    Đọc các claim chuẩn của Supabase: sub, email, user_metadata, role.
-    """
+    """Trích xuất UserContext từ Authorization Bearer Token (bắt buộc)."""
     if credentials is None:
         raise HTTPException(
             status_code=401,
@@ -210,66 +296,41 @@ def get_current_user(
 
     payload = _decode_access_token(credentials.credentials)
 
-    # 1. Trích xuất ID
     user_id = payload.get("sub") or payload.get("user_id")
     if not user_id:
-        raise HTTPException(status_code=403, detail="Token không chứa định danh người dùng (sub/user_id).")
+        raise HTTPException(status_code=401, detail="Token không chứa định danh người dùng (sub/user_id).")
 
-    # 2. Trích xuất email & metadata
     email = payload.get("email")
     user_metadata = payload.get("user_metadata") or {}
-    app_metadata = payload.get("app_metadata") or {}
-
-    # 3. Phân quyền Role (admin | analyst)
-    explicit_role = user_metadata.get("role") or app_metadata.get("role") or payload.get("role")
-    is_admin = False
-    if explicit_role == "admin" or explicit_role == "service_role":
-        is_admin = True
-    elif email and any(email.lower() == adm.lower() for adm in ADMIN_IDENTIFIERS):
-        is_admin = True
-    elif user_id in ADMIN_IDENTIFIERS:
-        is_admin = True
-
-    role = "admin" if is_admin else (explicit_role if explicit_role in ("admin", "analyst") else "analyst")
-
-    # 4. Tên hiển thị
     display_name = (
         user_metadata.get("display_name")
         or payload.get("display_name")
         or (email.split("@")[0] if email else user_id)
     )
-    username = payload.get("username") or email or user_id
 
     return UserContext(
         user_id=str(user_id),
-        role=role,
+        role=_resolve_role(payload),
         display_name=display_name,
-        username=username,
-        email=email
+        username=payload.get("username") or email or user_id,
+        email=email,
     )
 
 
 def get_current_user_optional(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
-) -> UserContext:
-    """FastAPI Dependency: Trích xuất UserContext nếu có token, nếu không thì fallback về analyst mặc định."""
-    if credentials is not None:
-        try:
-            return get_current_user(credentials)
-        except Exception:
-            pass
-    return UserContext(
-        user_id="analyst",
-        role="analyst",
-        display_name="Guest Analyst",
-        username="analyst"
-    )
+) -> Optional[UserContext]:
+    """Trả về UserContext nếu có token hợp lệ, ngược lại trả về None (không tự cấp quyền khách)."""
+    if credentials is None:
+        return None
+    try:
+        return get_current_user(credentials)
+    except HTTPException:
+        return None
 
 
-def require_admin(user: UserContext = Depends(get_current_user_optional)) -> UserContext:
-    """Yêu cầu quyền Admin cho các endpoint nhạy cảm (CSDL connect, dbt compile, switch domain)."""
-    if os.getenv("APP_ENV") != "production":
-        return user
+def require_admin(user: UserContext = Depends(get_current_user)) -> UserContext:
+    """Yêu cầu quyền Admin cho các endpoint nhạy cảm (connect DB, ingest, dbt, benchmark...)."""
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Thao tác này yêu cầu quyền Administrator.")
     return user
@@ -291,111 +352,90 @@ def get_auth_config():
     }
 
 
+def _gotrue_headers() -> Dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if SUPABASE_ANON_KEY:
+        headers["apikey"] = SUPABASE_ANON_KEY
+    return headers
+
+
 @auth_router.post("/token", response_model=TokenResponse)
 async def login(req: TokenRequest):
     """
     Đăng nhập bằng username/email + password:
-    1. Thử xác thực với Supabase GoTrue API (POST /auth/v1/token?grant_type=password)
-    2. Nếu Supabase offline hoặc người dùng dev (admin/analyst), fallback sang registry cục bộ
+    1. Thử xác thực với Supabase GoTrue API
+    2. Nếu Supabase không khả dụng, fallback sang registry cục bộ (mật khẩu băm)
     """
-    # ── 1. Thử xác thực qua Supabase GoTrue nếu khả dụng ───────────────────────
     email_candidate = req.username if "@" in req.username else f"{req.username}@local.host"
-    gotrue_url = f"{SUPABASE_URL}/auth/v1/token?grant_type=password"
 
-    headers = {"Content-Type": "application/json"}
-    if SUPABASE_ANON_KEY:
-        headers["apikey"] = SUPABASE_ANON_KEY
-
+    # ── 1. Supabase GoTrue ────────────────────────────────────────────────
     try:
         async with httpx.AsyncClient(timeout=1.0) as client:
             resp = await client.post(
-                gotrue_url,
+                f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
                 json={"email": email_candidate, "password": req.password},
-                headers=headers
+                headers=_gotrue_headers(),
             )
-            if resp.status_code == 200:
-                data = resp.json()
-                sb_user = data.get("user", {})
-                sb_meta = sb_user.get("user_metadata", {})
-                user_id = sb_user.get("id")
-                email = sb_user.get("email")
-                is_admin = (
-                    sb_meta.get("role") == "admin"
-                    or (email and any(email.lower() == adm.lower() for adm in ADMIN_IDENTIFIERS))
-                    or req.username in ADMIN_IDENTIFIERS
-                )
-                role = "admin" if is_admin else sb_meta.get("role", "analyst")
-                display_name = sb_meta.get("display_name") or req.username
-
-                logger.info(f"[SUPABASE AUTH] Login thành công qua GoTrue: user={req.username} role={role}")
-                return TokenResponse(
-                    access_token=data.get("access_token"),
-                    expires_in=data.get("expires_in", 3600),
-                    user_id=user_id,
-                    role=role,
-                    username=req.username,
-                    display_name=display_name,
-                    email=email
-                )
+        if resp.status_code == 200:
+            data = resp.json()
+            sb_user = data.get("user", {}) or {}
+            email = sb_user.get("email")
+            role = _resolve_role({
+                "email": email,
+                "app_metadata": sb_user.get("app_metadata") or {},
+                "role": sb_user.get("role"),
+            })
+            display_name = (sb_user.get("user_metadata") or {}).get("display_name") or req.username
+            logger.info(f"[SUPABASE AUTH] Login thành công: user={req.username} role={role}")
+            return TokenResponse(
+                access_token=data.get("access_token"),
+                expires_in=data.get("expires_in", 3600),
+                user_id=sb_user.get("id"),
+                role=role,
+                username=req.username,
+                display_name=display_name,
+                email=email,
+            )
+        if resp.status_code in (400, 401):
+            # Supabase đang chạy và từ chối thông tin đăng nhập: vẫn thử registry cục bộ
+            logger.debug("[SUPABASE AUTH] GoTrue từ chối thông tin đăng nhập, thử registry cục bộ.")
     except Exception as err:
         logger.debug(f"[SUPABASE AUTH] Không thể kết nối tới GoTrue ({err}), chuyển sang local fallback.")
 
-    # ── 2. Local Fallback (cho offline dev / testing) ──────────────────────────
+    # ── 2. Local registry ─────────────────────────────────────────────────
     registry = _load_user_registry()
     cleaned_input = req.username.strip().lower()
     user_data = None
     matched_username = req.username.strip()
 
-    # 2.1 Tìm case-insensitive theo username key hoặc theo email
     for u_key, u_val in registry.items():
-        if u_key.lower() == cleaned_input:
-            user_data = u_val
-            matched_username = u_key
-            break
         u_email = str(u_val.get("email", "")).strip().lower()
-        if u_email and u_email == cleaned_input:
-            user_data = u_val
-            matched_username = u_key
+        if u_key.lower() == cleaned_input or (u_email and u_email == cleaned_input):
+            user_data, matched_username = u_val, u_key
             break
 
-    # 2.2 Alias mở rộng cho các tài khoản phổ biến
-    if not user_data:
-        if cleaned_input in ("kiennguyen300703@gmail.com", "kiennguyen300703", "kien3007"):
-            user_data = registry.get("kien3007") or _DEFAULT_USERS.get("kien3007")
-            matched_username = "kien3007"
-        elif cleaned_input in ("admin@local.host", "admin@xomdata.com", "admin@gmail.com", "admin"):
-            user_data = registry.get("admin") or _DEFAULT_USERS.get("admin")
-            matched_username = "admin"
-        elif cleaned_input in ("analyst@local.host", "analyst@xomdata.com", "analyst@gmail.com", "analyst"):
-            user_data = registry.get("analyst") or _DEFAULT_USERS.get("analyst")
-            matched_username = "analyst"
-
-    if not user_data or user_data.get("password") != req.password:
-        raise HTTPException(
-            status_code=401,
-            detail="Tên đăng nhập hoặc mật khẩu không chính xác."
-        )
+    # So sánh mật khẩu kể cả khi không tìm thấy user để tránh timing side-channel
+    stored_hash = (user_data or {}).get("password_hash") or hash_password(secrets.token_hex(8))
+    if not verify_password(req.password, stored_hash) or not user_data:
+        raise HTTPException(status_code=401, detail="Tên đăng nhập hoặc mật khẩu không chính xác.")
 
     display_name = user_data.get("display_name", matched_username)
     email = user_data.get("email", f"{matched_username}@local.host")
     user_id = user_data.get("user_id", matched_username)
     role = user_data.get("role", "analyst")
 
-    token_payload = {
-        "sub":          user_id,
-        "user_id":      user_id,
-        "email":        email,
-        "role":         role,
+    token = _create_access_token({
+        "sub": user_id,
+        "user_id": user_id,
+        "email": email,
+        "role": role,
         "display_name": display_name,
-        "username":     matched_username,
-        "user_metadata": {
-            "role": role,
-            "display_name": display_name
-        }
-    }
-    token = _create_access_token(token_payload)
+        "username": matched_username,
+        "app_metadata": {"role": role},
+        "user_metadata": {"display_name": display_name},
+    })
 
-    logger.info(f"[AUTH] Login thành công (Fallback): user={matched_username} role={role}")
+    logger.info(f"[AUTH] Login thành công (local): user={matched_username} role={role}")
     return TokenResponse(
         access_token=token,
         expires_in=JWT_EXPIRE_HOURS * 3600,
@@ -403,97 +443,87 @@ async def login(req: TokenRequest):
         role=role,
         username=matched_username,
         display_name=display_name,
-        email=email
+        email=email,
     )
 
 
 @auth_router.post("/register", response_model=TokenResponse)
 async def register(req: RegisterRequest):
     """
-    Đăng ký tài khoản:
-    1. Đăng ký qua Supabase GoTrue API (POST /auth/v1/signup)
-    2. Fallback sang local registry nếu Supabase offline
+    Đăng ký tài khoản (luôn với role analyst):
+    1. Đăng ký qua Supabase GoTrue API
+    2. Fallback sang registry cục bộ nếu Supabase offline
     """
     username = req.username.strip()
     if len(username) < 3:
         raise HTTPException(status_code=400, detail="Tên đăng nhập phải có ít nhất 3 ký tự.")
-    if len(req.password) < 6:
-        raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+    if len(req.password) < 8:
+        raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 8 ký tự.")
 
     email_candidate = username if "@" in username else f"{username}@local.host"
     display_name = (req.display_name or "").strip() or username
     role = "analyst"
 
-    # ── 1. Đăng ký với Supabase GoTrue ───────────────────────────────────────
-    signup_url = f"{SUPABASE_URL}/auth/v1/signup"
-    headers = {"Content-Type": "application/json"}
-    if SUPABASE_ANON_KEY:
-        headers["apikey"] = SUPABASE_ANON_KEY
-
+    # ── 1. Supabase GoTrue ────────────────────────────────────────────────
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.post(
-                signup_url,
+                f"{SUPABASE_URL}/auth/v1/signup",
                 json={
                     "email": email_candidate,
                     "password": req.password,
-                    "data": {
-                        "display_name": display_name,
-                        "role": role,
-                        "username": username
-                    }
+                    # Chỉ dữ liệu hiển thị; role KHÔNG đặt ở user_metadata
+                    "data": {"display_name": display_name, "username": username},
                 },
-                headers=headers
+                headers=_gotrue_headers(),
             )
-            if resp.status_code in (200, 201):
-                data = resp.json()
-                access_token = data.get("access_token")
-                user_obj = data.get("user") or data
-                user_id = user_obj.get("id")
-
-                if access_token:
-                    logger.info(f"[SUPABASE AUTH] Đăng ký thành công qua GoTrue: user={username}")
-                    return TokenResponse(
-                        access_token=access_token,
-                        expires_in=data.get("expires_in", 3600),
-                        user_id=user_id,
-                        role=role,
-                        username=username,
-                        display_name=display_name,
-                        email=email_candidate
-                    )
+        if resp.status_code in (200, 201):
+            data = resp.json()
+            access_token = data.get("access_token")
+            user_obj = data.get("user") or data
+            if access_token:
+                logger.info(f"[SUPABASE AUTH] Đăng ký thành công qua GoTrue: user={username}")
+                return TokenResponse(
+                    access_token=access_token,
+                    expires_in=data.get("expires_in", 3600),
+                    user_id=user_obj.get("id"),
+                    role=role,
+                    username=username,
+                    display_name=display_name,
+                    email=email_candidate,
+                )
     except Exception as err:
         logger.debug(f"[SUPABASE AUTH] GoTrue signup không khả dụng ({err}), chuyển sang local fallback.")
 
-    # ── 2. Fallback Local ───────────────────────────────────────────────────
+    # ── 2. Local registry ─────────────────────────────────────────────────
     registry = _load_user_registry()
-    for existing_user in registry.keys():
-        if existing_user.lower() == username.lower():
+    lowered = username.lower()
+    for existing_user, existing in registry.items():
+        if existing_user.lower() == lowered or str(existing.get("email", "")).lower() == email_candidate.lower():
             raise HTTPException(status_code=400, detail="Tên đăng nhập đã tồn tại trên hệ thống.")
 
-    user_id = f"user-{int(datetime.now(timezone.utc).timestamp())}"
-    new_user_data = {
-        "password": req.password,
+    user_id = f"user-{secrets.token_hex(8)}"
+    registry[username] = {
+        "password_hash": hash_password(req.password),
         "role": role,
         "display_name": display_name,
         "user_id": user_id,
-        "email": email_candidate
+        "email": email_candidate,
     }
-    registry[username] = new_user_data
     _save_user_registry(registry)
 
-    token_payload = {
+    token = _create_access_token({
         "sub": user_id,
         "user_id": user_id,
         "email": email_candidate,
         "role": role,
         "display_name": display_name,
         "username": username,
-        "user_metadata": {"role": role, "display_name": display_name}
-    }
-    token = _create_access_token(token_payload)
+        "app_metadata": {"role": role},
+        "user_metadata": {"display_name": display_name},
+    })
 
-    logger.info(f"[AUTH] Đăng ký thành công (Fallback): user={username} id={user_id}")
+    logger.info(f"[AUTH] Đăng ký thành công (local): user={username} id={user_id}")
     return TokenResponse(
         access_token=token,
         expires_in=JWT_EXPIRE_HOURS * 3600,
@@ -501,7 +531,7 @@ async def register(req: RegisterRequest):
         role=role,
         username=username,
         display_name=display_name,
-        email=email_candidate
+        email=email_candidate,
     )
 
 
@@ -512,49 +542,21 @@ def get_me(user: UserContext = Depends(get_current_user)):
 
 
 # --------------------------------------------------------------------------
-# Query Budget (Giữ nguyên hạn mức truy vấn theo user_id)
+# Query Budget — hạn mức truy vấn theo ngày, trừ nguyên tử trong SQLite
 # --------------------------------------------------------------------------
-_BUDGET_FILE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "..", "..", "data", "query_budgets.json"
-)
 _DAILY_BUDGET_LIMIT = int(os.getenv("DAILY_QUERY_BUDGET", "100"))
 
 
-def _load_budgets() -> Dict[str, Dict[str, Any]]:
-    if not os.path.exists(_BUDGET_FILE):
-        return {}
-    try:
-        with open(_BUDGET_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def _save_budgets(data: Dict[str, Dict[str, Any]]):
-    os.makedirs(os.path.dirname(_BUDGET_FILE), exist_ok=True)
-    with open(_BUDGET_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def check_and_deduct_budget(user_id: str):
-    """Giới hạn số lượng truy vấn mỗi ngày trên từng user."""
-    if user_id in ("system", "admin-01", "admin-02") or user_id in ADMIN_IDENTIFIERS:
+def check_and_deduct_budget(user: UserContext):
+    """Giới hạn số lượng truy vấn mỗi ngày trên từng user (admin không bị giới hạn)."""
+    if user.role == "admin":
         return
+    from app.core.state_store import get_state_store
 
-    budgets = _load_budgets()
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    user_record = budgets.get(user_id, {"date": today_str, "count": 0})
-
-    if user_record.get("date") != today_str:
-        user_record = {"date": today_str, "count": 0}
-
-    current = user_record.get("count", 0)
-    if current >= _DAILY_BUDGET_LIMIT:
+    allowed = get_state_store().try_consume_budget(user.user_id, today_str, _DAILY_BUDGET_LIMIT)
+    if not allowed:
         raise HTTPException(
             status_code=429,
             detail=f"Quá hạn mức truy vấn ({_DAILY_BUDGET_LIMIT}/ngày). Vui lòng thử lại vào ngày mai."
         )
-
-    user_record["count"] = current + 1
-    budgets[user_id] = user_record
-    _save_budgets(budgets)

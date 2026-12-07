@@ -25,12 +25,20 @@ class BaseDatabaseClient(ABC):
         """
         pass
 
+    #: Tên dialect sqlglot dùng để phân tích cú pháp SQL cho engine này
+    sql_dialect: str = "duckdb"
+
     @abstractmethod
-    def explain_query(self, sql: str) -> str:
+    def explain_query(self, sql: str) -> Dict[str, Any]:
         """
-        Thực thi EXPLAIN để lấy kế hoạch truy vấn cho Plan Validator & Safety Guardrails.
+        Thực thi EXPLAIN để ước tính chi phí cho Plan Validator & HITL Guardrails.
+        Trả về dict: {success, error?, cardinality, bytes_scanned, raw_explain}.
         """
         pass
+
+    def get_columns(self, table_name: str, schema: Optional[str] = None) -> Optional[List[str]]:
+        """Danh sách cột của bảng; None nếu không xác định được (validator sẽ bỏ qua kiểm tra cột)."""
+        return None
 
     @abstractmethod
     def get_tables(self) -> List[str]:

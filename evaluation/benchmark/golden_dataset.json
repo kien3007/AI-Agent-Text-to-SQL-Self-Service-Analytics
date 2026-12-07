@@ -6,8 +6,14 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["SUM", "total_amount"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "SUM",
+      "total_amount"
+    ],
+    "expected_sql": "SELECT SUM(total_amount) FROM orders"
   },
   {
     "id": "q02",
@@ -16,8 +22,13 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["COUNT"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "COUNT"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM orders"
   },
   {
     "id": "q03",
@@ -26,8 +37,14 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["AVG", "total_amount"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "AVG",
+      "total_amount"
+    ],
+    "expected_sql": "SELECT AVG(total_amount) FROM orders"
   },
   {
     "id": "q04",
@@ -36,8 +53,14 @@
     "category": "filter",
     "domain": "ecommerce",
     "expected_intent": "FILTERING",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["COUNT", "COMPLETED"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "COUNT",
+      "COMPLETED"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM orders WHERE order_status = 'COMPLETED'"
   },
   {
     "id": "q05",
@@ -46,8 +69,14 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["MAX", "MIN"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "MAX",
+      "MIN"
+    ],
+    "expected_sql": "SELECT MAX(total_amount), MIN(total_amount) FROM orders"
   },
   {
     "id": "q06",
@@ -56,8 +85,13 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["customers"],
-    "expected_keywords": ["COUNT"]
+    "expected_tables": [
+      "customers"
+    ],
+    "expected_keywords": [
+      "COUNT"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM customers"
   },
   {
     "id": "q07",
@@ -66,8 +100,13 @@
     "category": "aggregation",
     "domain": "ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["products"],
-    "expected_keywords": ["COUNT"]
+    "expected_tables": [
+      "products"
+    ],
+    "expected_keywords": [
+      "COUNT"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM products"
   },
   {
     "id": "q08",
@@ -76,8 +115,14 @@
     "category": "group_by",
     "domain": "ecommerce",
     "expected_intent": "GROUPING",
-    "expected_tables": ["fct_orders_monthly_summary"],
-    "expected_keywords": ["report_month", "GROUP BY"]
+    "expected_tables": [
+      "fct_orders_monthly_summary"
+    ],
+    "expected_keywords": [
+      "report_month",
+      "GROUP BY"
+    ],
+    "expected_sql": "SELECT report_month, SUM(total_gross_revenue) FROM fct_orders_monthly_summary GROUP BY report_month"
   },
   {
     "id": "q09",
@@ -86,8 +131,17 @@
     "category": "join",
     "domain": "ecommerce",
     "expected_intent": "MULTI_TABLE_JOIN",
-    "expected_tables": ["customers", "orders"],
-    "expected_keywords": ["JOIN", "SUM", "ORDER BY", "LIMIT"]
+    "expected_tables": [
+      "customers",
+      "orders"
+    ],
+    "expected_keywords": [
+      "JOIN",
+      "SUM",
+      "ORDER BY",
+      "LIMIT"
+    ],
+    "expected_sql": "SELECT SUM(total_amount) AS spend FROM orders GROUP BY customer_id ORDER BY spend DESC LIMIT 5"
   },
   {
     "id": "q10",
@@ -96,8 +150,15 @@
     "category": "group_by",
     "domain": "ecommerce",
     "expected_intent": "GROUPING",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["status", "COUNT", "GROUP BY"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "status",
+      "COUNT",
+      "GROUP BY"
+    ],
+    "expected_sql": "SELECT order_status, COUNT(*) FROM orders GROUP BY order_status"
   },
   {
     "id": "q11",
@@ -106,8 +167,16 @@
     "category": "join",
     "domain": "ecommerce",
     "expected_intent": "MULTI_TABLE_JOIN",
-    "expected_tables": ["products", "order_items"],
-    "expected_keywords": ["category", "SUM", "GROUP BY"]
+    "expected_tables": [
+      "products",
+      "order_items"
+    ],
+    "expected_keywords": [
+      "category",
+      "SUM",
+      "GROUP BY"
+    ],
+    "expected_sql": "SELECT p.category, SUM(oi.quantity * oi.unit_price) FROM order_items oi JOIN products p ON p.id = oi.product_id GROUP BY p.category"
   },
   {
     "id": "q12",
@@ -116,8 +185,15 @@
     "category": "group_by",
     "domain": "ecommerce",
     "expected_intent": "GROUPING",
-    "expected_tables": ["payments"],
-    "expected_keywords": ["payment_method", "AVG", "GROUP BY"]
+    "expected_tables": [
+      "payments"
+    ],
+    "expected_keywords": [
+      "payment_method",
+      "AVG",
+      "GROUP BY"
+    ],
+    "expected_sql": "SELECT payment_method, AVG(amount) FROM payments GROUP BY payment_method"
   },
   {
     "id": "q13",
@@ -126,8 +202,14 @@
     "category": "filter",
     "domain": "ecommerce",
     "expected_intent": "FILTERING",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["total_amount", ">"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "total_amount",
+      ">"
+    ],
+    "expected_sql": "SELECT order_id, total_amount FROM orders WHERE total_amount > 5000000"
   },
   {
     "id": "q14",
@@ -136,8 +218,15 @@
     "category": "group_by",
     "domain": "ecommerce",
     "expected_intent": "GROUPING",
-    "expected_tables": ["order_items"],
-    "expected_keywords": ["product_id", "SUM", "quantity"]
+    "expected_tables": [
+      "order_items"
+    ],
+    "expected_keywords": [
+      "product_id",
+      "SUM",
+      "quantity"
+    ],
+    "expected_sql": "SELECT product_id, SUM(quantity) FROM order_items GROUP BY product_id"
   },
   {
     "id": "q15",
@@ -146,8 +235,15 @@
     "category": "having",
     "domain": "ecommerce",
     "expected_intent": "HAVING_FILTER",
-    "expected_tables": ["orders"],
-    "expected_keywords": ["GROUP BY", "HAVING", "COUNT"]
+    "expected_tables": [
+      "orders"
+    ],
+    "expected_keywords": [
+      "GROUP BY",
+      "HAVING",
+      "COUNT"
+    ],
+    "expected_sql": "SELECT COUNT(*) AS n_orders FROM orders GROUP BY customer_id HAVING COUNT(*) > 3"
   },
   {
     "id": "q16",
@@ -156,8 +252,14 @@
     "category": "aggregation",
     "domain": "vietnam_ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["stg_shopee_orders"],
-    "expected_keywords": ["SUM", "total_amount"]
+    "expected_tables": [
+      "stg_shopee_orders"
+    ],
+    "expected_keywords": [
+      "SUM",
+      "total_amount"
+    ],
+    "expected_sql": "SELECT SUM(total_amount) FROM stg_shopee_orders"
   },
   {
     "id": "q17",
@@ -166,8 +268,14 @@
     "category": "filter",
     "domain": "vietnam_ecommerce",
     "expected_intent": "FILTERING",
-    "expected_tables": ["stg_shopee_orders"],
-    "expected_keywords": ["COUNT", "COMPLETED"]
+    "expected_tables": [
+      "stg_shopee_orders"
+    ],
+    "expected_keywords": [
+      "COUNT",
+      "COMPLETED"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM stg_shopee_orders WHERE order_status = 'COMPLETED'"
   },
   {
     "id": "q18",
@@ -176,8 +284,16 @@
     "category": "group_by",
     "domain": "vietnam_ecommerce",
     "expected_intent": "GROUPING",
-    "expected_tables": ["stg_shopee_orders"],
-    "expected_keywords": ["shop_name", "SUM", "GROUP BY", "LIMIT"]
+    "expected_tables": [
+      "stg_shopee_orders"
+    ],
+    "expected_keywords": [
+      "shop_name",
+      "SUM",
+      "GROUP BY",
+      "LIMIT"
+    ],
+    "expected_sql": "SELECT shop_name, SUM(total_amount) AS revenue FROM stg_shopee_orders GROUP BY shop_name ORDER BY revenue DESC LIMIT 5"
   },
   {
     "id": "q19",
@@ -186,8 +302,13 @@
     "category": "aggregation",
     "domain": "vietnam_ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["stg_tiktok_orders"],
-    "expected_keywords": ["COUNT"]
+    "expected_tables": [
+      "stg_tiktok_orders"
+    ],
+    "expected_keywords": [
+      "COUNT"
+    ],
+    "expected_sql": "SELECT COUNT(*) FROM stg_tiktok_orders"
   },
   {
     "id": "q20",
@@ -196,8 +317,14 @@
     "category": "aggregation",
     "domain": "vietnam_ecommerce",
     "expected_intent": "AGGREGATION",
-    "expected_tables": ["stg_tiktok_orders"],
-    "expected_keywords": ["AVG", "total_amount"]
+    "expected_tables": [
+      "stg_tiktok_orders"
+    ],
+    "expected_keywords": [
+      "AVG",
+      "total_amount"
+    ],
+    "expected_sql": "SELECT AVG(total_amount) FROM stg_tiktok_orders"
   },
   {
     "id": "q21",
@@ -206,8 +333,14 @@
     "category": "filter",
     "domain": "vietnam_ecommerce",
     "expected_intent": "FILTERING",
-    "expected_tables": ["stg_shopee_orders"],
-    "expected_keywords": ["CANCELLED", "RETURNED"]
+    "expected_tables": [
+      "stg_shopee_orders"
+    ],
+    "expected_keywords": [
+      "CANCELLED",
+      "RETURNED"
+    ],
+    "expected_sql": "SELECT order_status, COUNT(*) FROM stg_shopee_orders WHERE order_status IN ('CANCELLED', 'RETURNED') GROUP BY order_status"
   },
   {
     "id": "q22",
@@ -216,8 +349,14 @@
     "category": "complex_calc",
     "domain": "vietnam_ecommerce",
     "expected_intent": "COMPLEX_METRIC",
-    "expected_tables": ["stg_shopee_orders"],
-    "expected_keywords": ["COUNT", "CASE", "SUM"]
+    "expected_tables": [
+      "stg_shopee_orders"
+    ],
+    "expected_keywords": [
+      "COUNT",
+      "CASE",
+      "SUM"
+    ]
   },
   {
     "id": "q23",
@@ -226,8 +365,14 @@
     "category": "multi_dimension",
     "domain": "ecommerce",
     "expected_intent": "MULTI_DIMENSION_MART",
-    "expected_tables": ["fct_orders_monthly_summary"],
-    "expected_keywords": ["report_month", "status"]
+    "expected_tables": [
+      "fct_orders_monthly_summary"
+    ],
+    "expected_keywords": [
+      "report_month",
+      "status"
+    ],
+    "expected_sql": "SELECT report_month, status, total_gross_revenue FROM fct_orders_monthly_summary"
   },
   {
     "id": "q24",
@@ -236,8 +381,14 @@
     "category": "multi_join",
     "domain": "ecommerce",
     "expected_intent": "MULTI_TABLE_JOIN",
-    "expected_tables": ["customers", "orders"],
-    "expected_keywords": ["registration_date", "JOIN"]
+    "expected_tables": [
+      "customers",
+      "orders"
+    ],
+    "expected_keywords": [
+      "registration_date",
+      "JOIN"
+    ]
   },
   {
     "id": "q25",
@@ -246,8 +397,15 @@
     "category": "window_function",
     "domain": "ecommerce",
     "expected_intent": "ADVANCED_ANALYTICS",
-    "expected_tables": ["fct_orders_monthly_summary"],
-    "expected_keywords": ["MAX", "ORDER BY", "LIMIT 1"]
+    "expected_tables": [
+      "fct_orders_monthly_summary"
+    ],
+    "expected_keywords": [
+      "MAX",
+      "ORDER BY",
+      "LIMIT 1"
+    ],
+    "expected_sql": "SELECT report_month FROM fct_orders_monthly_summary GROUP BY report_month ORDER BY SUM(total_gross_revenue) DESC LIMIT 1"
   },
   {
     "id": "q26",

@@ -58,7 +58,6 @@ class AppSettings(BaseSettings):
     CORS_ORIGINS: str = Field("*", description="Danh sách các domain cho phép gọi CORS")
 
     # 5. HITL Guardrails
-    HITL_SCAN_TABLETS_THRESHOLD: int = Field(50, description="Ngưỡng cảnh báo số lượng tablets scan")
     HITL_ROW_COUNT_THRESHOLD: int = Field(1000000, description="Ngưỡng cảnh báo số dòng quét ước tính")
     HITL_ESTIMATED_BYTES_MB_THRESHOLD: int = Field(500, description="Ngưỡng cảnh báo dung lượng quét ước tính (MB)")
 

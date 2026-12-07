@@ -63,7 +63,7 @@ class TestDuckDBWarehouse(unittest.TestCase):
         explain_res = self.client.explain_query("SELECT customer_name, SUM(amount) FROM test_orders GROUP BY customer_name")
         self.assertTrue(explain_res["success"])
         self.assertIn("raw_explain", explain_res)
-        self.assertGreaterEqual(explain_res["tablets_scanned"], 1)
+        self.assertIn("bytes_scanned", explain_res)
 
     def test_warehouse_factory(self):
         w_client = get_warehouse_client(backend="duckdb")

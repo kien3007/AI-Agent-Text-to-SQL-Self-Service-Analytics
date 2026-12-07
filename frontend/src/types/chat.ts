@@ -290,9 +290,13 @@ export interface BenchmarkItem {
   generated_sql?: string;
   needs_clarification?: boolean;
   is_blocked?: boolean;
+  execution_match?: boolean | null;
 }
 
 export interface BenchmarkMetrics {
+  /** So sánh tập kết quả với gold SQL; null nếu dataset không có expected_sql */
+  execution_accuracy_percent?: number | null;
+  /** Heuristic: SQL chạy được + chứa bảng/từ khóa mong đợi (không phải độ chính xác) */
   valid_sql_rate_percent: number;
   guardrail_safety_rate_percent: number;
   clarification_detection_rate_percent: number;
@@ -304,10 +308,15 @@ export interface BenchmarkMetrics {
 export interface BenchmarkReport {
   timestamp: string;
   total_queries: number;
+  /** "live (<models>)" hoặc "rule_based_fallback" khi chưa cấu hình LLM */
+  llm_mode?: string;
+  llm_live?: boolean;
   metrics: BenchmarkMetrics;
   breakdown: {
     sql_queries_evaluated: number;
     sql_queries_passed: number;
+    execution_match_evaluated?: number;
+    execution_match_passed?: number;
     guardrail_queries_evaluated: number;
     guardrail_queries_passed: number;
     clarification_queries_evaluated: number;

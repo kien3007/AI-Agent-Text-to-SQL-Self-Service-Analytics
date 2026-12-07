@@ -6,7 +6,6 @@ Hỗ trợ cả Full-Refresh và Incremental Sync (dựa trên watermark timesta
 """
 
 import os
-import sys
 import time
 import logging
 from datetime import datetime
@@ -17,11 +16,9 @@ from sqlalchemy import create_engine, inspect, text
 
 current_dir = Path(__file__).resolve().parent
 backend_dir = current_dir.parent.parent
-if str(backend_dir) not in sys.path:
-    sys.path.insert(0, str(backend_dir))
 
 from app.db.warehouse_client import parse_jdbc_url, get_warehouse_client
-from app.db.duckdb_client import DuckDBClient
+from app.db.duckdb_client import DuckDBClient, connect_readonly
 
 logger = logging.getLogger("DataIngestionService")
 
@@ -279,7 +276,7 @@ class DataIngestionService:
     def get_sync_history(self, limit: int = 50) -> List[Dict[str, Any]]:
         """Lấy danh sách các lần đồng bộ gần nhất."""
         try:
-            conn = duckdb.connect(self.duckdb_path, read_only=True)
+            conn = connect_readonly(self.duckdb_path)
             rel = conn.execute("""
                 SELECT sync_id, source_key, domain_id, table_name, sync_mode, 
                        rows_ingested, duration_sec, status, error_message, executed_at

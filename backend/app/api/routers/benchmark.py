@@ -8,10 +8,12 @@ import json
 import asyncio
 from pathlib import Path
 from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/benchmark", tags=["Benchmark"])
+from app.core.auth import get_current_user, require_admin, UserContext
+
+router = APIRouter(prefix="/benchmark", tags=["Benchmark"], dependencies=[Depends(get_current_user)])
 
 # Root paths
 _CURRENT_DIR = Path(__file__).resolve().parent
@@ -28,7 +30,19 @@ _current_status = "IDLE"
 
 class BenchmarkRunRequest(BaseModel):
     limit: Optional[int] = Field(None, description="Số lượng câu hỏi cần chạy (mặc định chạy toàn bộ)")
-    dataset_path: Optional[str] = Field(None, description="Đường dẫn file dataset nếu muốn chỉ định file khác")
+    dataset_path: Optional[str] = Field(
+        None, description="Tên file dataset trong thư mục evaluation/benchmark/ (vd: test_mini_dataset.json)"
+    )
+
+
+def _resolve_dataset_path(name: Optional[str]) -> Path:
+    """Chỉ cho phép file .json nằm trong evaluation/benchmark/ (chặn path traversal / đọc file tùy ý)."""
+    if not name:
+        return _DATASET_FILE
+    candidate = (_EVAL_BENCHMARK_DIR / Path(name).name).resolve()
+    if candidate.parent != _EVAL_BENCHMARK_DIR.resolve() or candidate.suffix != ".json" or not candidate.exists():
+        raise HTTPException(status_code=400, detail="dataset_path phải là tên một file .json có sẵn trong evaluation/benchmark/.")
+    return candidate
 
 
 @router.get("/status")
@@ -115,12 +129,17 @@ def get_benchmark_results():
 
 
 @router.post("/run")
-async def trigger_benchmark_run(req: BenchmarkRunRequest = BenchmarkRunRequest()):
+async def trigger_benchmark_run(
+    req: BenchmarkRunRequest = BenchmarkRunRequest(),
+    admin: UserContext = Depends(require_admin),
+):
     """
     Kích hoạt chạy bộ kiểm thử Benchmark Spider/BIRD & Guardrails trên hệ thống thực tế.
     Chạy trong thread pool không gây nghẽn luồng FastAPI.
     """
     global _is_running, _current_status
+
+    ds_path = str(_resolve_dataset_path(req.dataset_path))
 
     if _benchmark_lock.locked():
         raise HTTPException(status_code=409, detail="Bộ benchmark hiện đang trong quá trình chạy, vui lòng đợi hoàn tất.")
@@ -135,7 +154,6 @@ async def trigger_benchmark_run(req: BenchmarkRunRequest = BenchmarkRunRequest()
 
             from evaluation.scripts.run_benchmark import run_benchmark
 
-            ds_path = req.dataset_path or str(_DATASET_FILE)
             out_dir = str(_EVAL_BENCHMARK_DIR)
             limit = req.limit
 

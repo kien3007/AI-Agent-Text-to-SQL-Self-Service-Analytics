@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   ShieldCheck,
   CheckCircle2,
@@ -37,7 +38,7 @@ export default function DataQualityDashboard({ domainId }: DataQualityDashboardP
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/domains/${domainId}/quality`);
+      const res = await fetchWithAuth(`/api/domains/${domainId}/quality`);
       if (!res.ok) throw new Error(`Lỗi tải dữ liệu chất lượng (${res.status})`);
       const data: QualityReport = await res.json();
       setReport(data);
@@ -52,7 +53,7 @@ export default function DataQualityDashboard({ domainId }: DataQualityDashboardP
     if (!domainId || runningTest) return;
     setRunningTest(true);
     try {
-      const res = await fetch(`/api/domains/${domainId}/quality/run`, {
+      const res = await fetchWithAuth(`/api/domains/${domainId}/quality/run`, {
         method: "POST",
       });
       if (!res.ok) throw new Error("Chạy kiểm tra thất bại");

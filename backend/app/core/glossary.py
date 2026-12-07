@@ -5,10 +5,6 @@ import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
 # Đảm bảo import được app package khi chạy độc lập
-current_dir = os.path.dirname(os.path.abspath(__file__))
-backend_dir = os.path.abspath(os.path.join(current_dir, "..", ".."))
-if backend_dir not in sys.path:
-    sys.path.insert(0, backend_dir)
 
 from app.schemas.intent import NormalizedIntent, GlossaryResult
 from app.core.normalizer import GenericVietnameseNormalizer

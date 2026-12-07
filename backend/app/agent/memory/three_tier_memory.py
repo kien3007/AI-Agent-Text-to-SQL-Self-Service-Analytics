@@ -164,10 +164,9 @@ class LongTermMemory:
             except Exception as e:
                 self.vector_index = None
 
-        self.storage_file = (
-            Path(__file__).resolve().parent.parent.parent.parent
-            / "data"
-            / "long_term_memory.json"
+        self.storage_file = Path(
+            os.getenv("LONG_TERM_MEMORY_FILE")
+            or Path(__file__).resolve().parent.parent.parent.parent / "data" / "long_term_memory.json"
         )
 
         if seed_defaults:

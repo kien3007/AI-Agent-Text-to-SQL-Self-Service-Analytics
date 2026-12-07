@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   Award,
   Play,
@@ -34,7 +35,7 @@ export default function BenchmarkView() {
   const fetchBenchmarkResults = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/benchmark/results");
+      const res = await fetchWithAuth("/api/benchmark/results");
       if (res.ok) {
         const data: BenchmarkReport = await res.json();
         setReport(data);
@@ -58,7 +59,7 @@ export default function BenchmarkView() {
     setStatusText(`Đang khởi động Agent và kiểm thử ${label} trên DuckDB Warehouse & BAAI/bge-m3...`);
 
     try {
-      const res = await fetch("/api/benchmark/run", {
+      const res = await fetchWithAuth("/api/benchmark/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ limit: limit || undefined }),
@@ -75,7 +76,7 @@ export default function BenchmarkView() {
       setReport(updatedReport);
       setBenchmarks(updatedReport.results || []);
 
-      const validPct = updatedReport.metrics?.valid_sql_rate_percent ?? 100;
+      const validPct = updatedReport.metrics?.execution_accuracy_percent ?? updatedReport.metrics?.valid_sql_rate_percent ?? 0;
       const guardPct = updatedReport.metrics?.guardrail_safety_rate_percent ?? 100;
       const cnt = updatedReport.results?.length ?? 0;
 
@@ -120,7 +121,7 @@ export default function BenchmarkView() {
                 Enterprise Benchmark Suite
               </h1>
               <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--pill-bg)] text-emerald-600 dark:text-emerald-400 border border-[var(--border-subtle)] font-mono">
-                Spider / BIRD / OWASP Standard
+                Golden Dataset nội bộ
               </span>
               {report?.timestamp && (
                 <span className="text-[11px] text-[var(--text-muted)] font-mono">
@@ -160,6 +161,14 @@ export default function BenchmarkView() {
         </div>
       </div>
 
+      {report?.llm_live === false && (
+        <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
+          ⚠️ Lần chạy này <b>không dùng LLM</b> (chế độ <code>{report.llm_mode}</code>): SQL do bộ luật fallback sinh ra.
+          Các chỉ số chỉ kiểm tra pipeline và guardrail, <b>không</b> phản ánh độ chính xác của mô hình.
+          Cấu hình <code>LLM_BASE_URL</code> / <code>LLM_API_KEY</code> rồi chạy lại để có số liệu thật.
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Metric 1: Execution Accuracy */}
@@ -169,12 +178,15 @@ export default function BenchmarkView() {
             <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
           </div>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono">
-            {metrics ? `${metrics.valid_sql_rate_percent.toFixed(1)}%` : "100.0%"}
+            {metrics?.execution_accuracy_percent != null
+              ? `${metrics.execution_accuracy_percent.toFixed(1)}%`
+              : "—"}
           </div>
           <div className="text-[11px] text-[var(--text-muted)]">
-            {breakdown
-              ? `${breakdown.sql_queries_passed}/${breakdown.sql_queries_evaluated} câu đạt chuẩn CSDL`
-              : "Chuẩn BIRD & Spider Benchmark"}
+            {breakdown?.execution_match_evaluated
+              ? `${breakdown.execution_match_passed}/${breakdown.execution_match_evaluated} câu khớp kết quả gold SQL`
+              : "Chưa có gold SQL để so sánh"}
+            {metrics && ` · Heuristic: ${metrics.valid_sql_rate_percent.toFixed(1)}%`}
           </div>
         </div>
 

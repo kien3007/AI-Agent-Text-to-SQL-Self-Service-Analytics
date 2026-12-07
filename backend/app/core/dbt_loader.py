@@ -7,7 +7,6 @@ Trích xuất TableProfile và MetricProfile từ:
 """
 
 import os
-import sys
 import json
 import yaml
 import logging
@@ -15,8 +14,6 @@ from typing import Dict, Any, List, Optional, Tuple
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 backend_dir = os.path.abspath(os.path.join(current_dir, "..", ".."))
-if backend_dir not in sys.path:
-    sys.path.insert(0, backend_dir)
 
 from app.schemas.domain import TableProfile, ColumnProfile, MetricProfile, DomainConfig
 from app.core.domain_manager import DomainManager
