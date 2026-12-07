@@ -4,6 +4,7 @@ Quản lý các domain nghiệp vụ, xem chi tiết metadata và kích hoạt b
 """
 
 import os
+import logging
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Depends, Query, Body
 from app.core.domain_manager import DomainManager
@@ -12,10 +13,16 @@ from app.core.introspection import DatabaseIntrospector
 from app.core.lineage_service import LineageService
 from app.core.dq_checker import DataQualityChecker
 from app.db.warehouse_client import get_warehouse_client
-from app.schemas.api import DomainSwitchRequest, BootstrapRequest, DatabaseConnectRequest, IngestRequest
-from app.core.auth import require_admin, UserContext
+from app.db.duckdb_client import connect_readonly
+from app.schemas.api import (
+    DomainSwitchRequest, BootstrapRequest, DatabaseConnectRequest, IngestRequest,
+    InspectConnectionRequest, InspectConnectionResponse,
+)
+from app.core.auth import require_admin, get_current_user, UserContext
 
-router = APIRouter(prefix="/domains", tags=["Domains"])
+logger = logging.getLogger("domains")
+
+router = APIRouter(prefix="/domains", tags=["Domains"], dependencies=[Depends(get_current_user)])
 
 
 @router.get("")
@@ -239,7 +246,7 @@ def inspect_database_connection(req: InspectConnectionRequest, admin: UserContex
         if not os.path.isabs(db_path):
             db_path = str(Path(db_path).resolve())
         try:
-            conn = duckdb.connect(db_path, read_only=True)
+            conn = connect_readonly(db_path)
             try:
                 raw_schemas = [r[0] for r in conn.execute("SELECT DISTINCT schema_name FROM information_schema.schemata").fetchall()]
                 schemas = [s for s in raw_schemas if s.lower() not in ("information_schema", "pg_catalog")]
@@ -404,7 +411,8 @@ def connect_database(req: DatabaseConnectRequest, admin: UserContext = Depends(r
         try:
             from sqlalchemy.engine import make_url
             u = make_url(req.connection_url)
-            if u.database != req.db_name:
+            # SQLite/DuckDB: "database" là đường dẫn file — không được thay bằng tên hiển thị
+            if u.get_backend_name() not in ("sqlite", "duckdb") and u.database != req.db_name:
                 target = str(u.set(database=req.db_name).render_as_string(hide_password=False))
         except Exception:
             pass
@@ -438,7 +446,7 @@ def connect_database(req: DatabaseConnectRequest, admin: UserContext = Depends(r
 
 
 @router.get("/databases/list")
-def list_connected_databases():
+def list_connected_databases(admin: UserContext = Depends(require_admin)):
     """Liệt kê toàn bộ các kết nối CSDL và bảng hiện đang kết nối trong hệ thống."""
     from app.db.warehouse_client import _ROUTER
     return {
@@ -517,7 +525,8 @@ def get_domain_lineage(domain_id: str):
             "lineage": graph
         }
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi khi xây dựng đồ thị lineage: {e}")
+        logger.exception("Lỗi khi xây dựng đồ thị lineage")
+        raise HTTPException(status_code=500, detail="Lỗi khi xây dựng đồ thị lineage.")
 
 
 @router.get("/{domain_id}/lineage/impact")
@@ -536,7 +545,8 @@ def analyze_domain_impact(
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi phân tích tác động: {e}")
+        logger.exception("Lỗi phân tích tác động")
+        raise HTTPException(status_code=500, detail="Lỗi phân tích tác động.")
 
 
 @router.get("/{domain_id}/quality")
@@ -551,11 +561,12 @@ def get_domain_quality(domain_id: str):
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi kiểm tra chất lượng dữ liệu: {e}")
+        logger.exception("Lỗi kiểm tra chất lượng dữ liệu")
+        raise HTTPException(status_code=500, detail="Lỗi kiểm tra chất lượng dữ liệu.")
 
 
 @router.post("/{domain_id}/quality/run")
-def trigger_quality_run(domain_id: str):
+def trigger_quality_run(domain_id: str, admin: UserContext = Depends(require_admin)):
     """
     Kích hoạt chạy kiểm định chất lượng dữ liệu tức thời (Live DQ Test Run).
     """
@@ -634,7 +645,7 @@ def get_domain_freshness(domain_id: str):
     sync_times = {}
     if os.path.exists(db_path):
         try:
-            conn = duckdb.connect(db_path, read_only=True)
+            conn = connect_readonly(db_path)
             has_log = conn.execute("SELECT COUNT(*) FROM information_schema.tables WHERE table_name = '_ingestion_sync_log'").fetchone()[0] > 0
             if has_log:
                 rows = conn.execute("""

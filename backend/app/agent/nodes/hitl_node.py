@@ -22,11 +22,11 @@ class HITLNode:
         # Nếu cần duyệt nhưng chưa có quyết định (hitl_approved is None)
         if state.hitl_approved is None:
             vr = state.validation_result
-            tablets = vr.tablets_scanned if vr else 0
             rows = vr.cardinality_estimate if vr else 0
+            size_mb = vr.bytes_scanned_mb if vr else 0.0
             state.final_response = (
                 f"[HITL_AWAITING_APPROVAL] Truy vấn cần được người dùng phê duyệt trước khi thực thi "
-                f"do ước tính quét dung lượng lớn ({tablets} tablets, ~{rows:,} dòng dữ liệu). "
+                f"do ước tính quét dung lượng lớn (~{rows:,} dòng, ~{size_mb:.0f} MB). "
                 f"Câu SQL chờ duyệt: `{state.sql_query}`"
             )
             return state

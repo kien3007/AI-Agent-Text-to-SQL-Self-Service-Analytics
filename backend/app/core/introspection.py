@@ -7,15 +7,10 @@ Chịu trách nhiệm:
 """
 
 import os
-import sys
 import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Set
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-backend_dir = os.path.abspath(os.path.join(current_dir, "..", ".."))
-if backend_dir not in sys.path:
-    sys.path.insert(0, backend_dir)
 
 from app.schemas.domain import DomainConfig, TableProfile, ColumnProfile, RelationshipProfile, MetricProfile
 

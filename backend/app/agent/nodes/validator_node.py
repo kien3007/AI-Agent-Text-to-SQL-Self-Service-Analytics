@@ -30,6 +30,9 @@ class ValidatorNode:
         state.log_step("plan_validator")
         
         sql = state.sql_query or ""
+        # Kiểm định trên CÙNG warehouse mà executor sẽ chạy (định tuyến theo domain)
+        if state.schema_context is not None and not state.schema_context.domain_id:
+            state.schema_context.domain_id = state.domain_id
         val_result = self.plan_validator.validate(
             sql=sql,
             schema_context=state.schema_context,

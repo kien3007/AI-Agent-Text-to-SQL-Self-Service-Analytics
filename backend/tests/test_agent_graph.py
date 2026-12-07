@@ -227,7 +227,6 @@ class TestAgentStateMachine(unittest.TestCase):
                 risk_level="WARNING",
                 warnings=["Quét dung lượng lớn"],
                 cardinality_estimate=2_000_000,
-                tablets_scanned=120,
                 requires_hitl=True
             )
         orchestrator.validator_node.plan_validator.validate = mock_validate

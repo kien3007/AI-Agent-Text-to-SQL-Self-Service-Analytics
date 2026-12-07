@@ -1,7 +1,7 @@
 """
 Dual-Model LLM Gateway & Client.
 Quản lý kết nối và phân bổ nhiệm vụ giữa:
-- Model 1: Reasoner & Intent Clarification (Qwen 3 MoE / Deep Thinking)
+- Model 1: Reasoner & Intent Clarification (mặc định Qwen2.5-72B-Instruct, cấu hình MODEL_REASONER)
 - Model 2: SQL Generator & Coder (Qwen 2.5-Coder 32B / 14B)
 Hỗ trợ OpenAI-compatible REST API (vLLM, Ollama, OpenRouter) qua httpx
 và cơ chế Deterministic Generator cho môi trường test / offline.

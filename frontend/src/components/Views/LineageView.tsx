@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   GitMerge,
   FileCheck2,
@@ -58,9 +59,9 @@ export default function LineageView({ domainId }: LineageViewProps) {
     setSelectedNode(null);
 
     Promise.all([
-      fetch(`/api/domains/${domainId}/contract`).then((res) => (res.ok ? res.json() : null)),
-      fetch(`/api/domains/${domainId}/lineage`).then((res) => (res.ok ? res.json() : null)),
-      fetch(`/api/domains/${domainId}`).then((res) => (res.ok ? res.json() : null)),
+      fetchWithAuth(`/api/domains/${domainId}/contract`).then((res) => (res.ok ? res.json() : null)),
+      fetchWithAuth(`/api/domains/${domainId}/lineage`).then((res) => (res.ok ? res.json() : null)),
+      fetchWithAuth(`/api/domains/${domainId}`).then((res) => (res.ok ? res.json() : null)),
     ])
       .then(([contractData, lineageData, domainDetails]) => {
         if (!isMounted) return;

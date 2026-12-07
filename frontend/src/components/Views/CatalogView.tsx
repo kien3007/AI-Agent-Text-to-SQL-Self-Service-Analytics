@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   BookOpen,
   Database,
@@ -42,7 +43,7 @@ export default function CatalogView({
     setLoading(true);
     setError(null);
 
-    fetch(`/api/domains/${domainId}`)
+    fetchWithAuth(`/api/domains/${domainId}`)
       .then((res) => {
         if (!res.ok) throw new Error("Không thể tải dữ liệu Data Catalog.");
         return res.json();

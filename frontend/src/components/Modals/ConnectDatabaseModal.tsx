@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { fetchWithAuth } from '@/lib/api';
 import {
   Database,
   X,
@@ -111,7 +112,7 @@ export default function ConnectDatabaseModal({
       if (token) headers["Authorization"] = `Bearer ${token}`;
 
       const targetDb = overrideDb !== undefined ? overrideDb : selectedDatabase;
-      const res = await fetch("/api/domains/inspect-connection", {
+      const res = await fetchWithAuth("/api/domains/inspect-connection", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -213,7 +214,7 @@ export default function ConnectDatabaseModal({
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (token) headers["Authorization"] = `Bearer ${token}`;
 
-      const res = await fetch("/api/domains/connect", {
+      const res = await fetchWithAuth("/api/domains/connect", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -259,7 +260,7 @@ export default function ConnectDatabaseModal({
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (token) headers["Authorization"] = `Bearer ${token}`;
 
-      const res = await fetch(`/api/domains/${targetDomain}/ingest`, {
+      const res = await fetchWithAuth(`/api/domains/${targetDomain}/ingest`, {
         method: "POST",
         headers,
         body: JSON.stringify({

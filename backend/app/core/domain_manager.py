@@ -7,16 +7,11 @@ Chịu trách nhiệm:
 """
 
 import os
-import sys
 import re
 import logging
 from typing import Dict, Any, List, Optional, Tuple, Union
 from pathlib import Path
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-backend_dir = os.path.abspath(os.path.join(current_dir, "..", ".."))
-if backend_dir not in sys.path:
-    sys.path.insert(0, backend_dir)
 
 from app.schemas.domain import DomainConfig
 from app.db.warehouse_client import _ROUTER, get_warehouse_client

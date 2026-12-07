@@ -17,6 +17,15 @@ from app.db.base_client import BaseDatabaseClient
 
 logger = logging.getLogger("DuckDBClient")
 
+# Cấu hình cho mọi kết nối CHỈ ĐỌC: chặn truy cập file/mạng bên ngoài (COPY TO, ATTACH,
+# read_csv('/etc/passwd'), httpfs...). Chế độ read_only của DuckDB không chặn COPY ... TO.
+READONLY_CONFIG = {"enable_external_access": False}
+
+
+def connect_readonly(db_path: str) -> duckdb.DuckDBPyConnection:
+    """Mở kết nối DuckDB chỉ đọc, không truy cập được tài nguyên bên ngoài."""
+    return duckdb.connect(db_path, read_only=True, config=dict(READONLY_CONFIG))
+
 
 class DuckDBClient(BaseDatabaseClient):
     """
@@ -44,6 +53,8 @@ class DuckDBClient(BaseDatabaseClient):
 
         self.read_only = read_only
 
+    sql_dialect = "duckdb"
+
     def get_connection(self, read_only: Optional[bool] = None) -> duckdb.DuckDBPyConnection:
         """Tạo kết nối tới database DuckDB."""
         ro = self.read_only if read_only is None else read_only
@@ -53,7 +64,9 @@ class DuckDBClient(BaseDatabaseClient):
             ro = False
             os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
 
-        return duckdb.connect(self.db_path, read_only=ro)
+        if ro:
+            return connect_readonly(self.db_path)
+        return duckdb.connect(self.db_path, read_only=False)
 
     def get_tables(self) -> List[str]:
         """Lấy danh sách các bảng/views người dùng trong DuckDB."""
@@ -133,7 +146,6 @@ class DuckDBClient(BaseDatabaseClient):
             return {
                 "success": True,
                 "cardinality": cardinality,
-                "tablets_scanned": 1,
                 "bytes_scanned": bytes_scanned,
                 "is_partition_pruned": True,
                 "raw_explain": explain_text[:2000]
@@ -143,11 +155,27 @@ class DuckDBClient(BaseDatabaseClient):
                 "success": False,
                 "error": str(e),
                 "cardinality": 0,
-                "tablets_scanned": 0,
                 "bytes_scanned": 0,
                 "is_partition_pruned": False,
                 "raw_explain": ""
             }
+        finally:
+            conn.close()
+
+    def get_columns(self, table_name: str, schema: Optional[str] = None) -> Optional[List[str]]:
+        """Lấy danh sách cột thật của bảng/view từ information_schema."""
+        conn = self.get_connection(read_only=True)
+        try:
+            sql = "SELECT column_name FROM information_schema.columns WHERE lower(table_name) = lower(?)"
+            params: List[Any] = [table_name]
+            if schema:
+                sql += " AND lower(table_schema) = lower(?)"
+                params.append(schema)
+            rows = conn.execute(sql + " ORDER BY ordinal_position", params).fetchall()
+            return [r[0] for r in rows] or None
+        except Exception as e:
+            logger.debug(f"Không lấy được cột của bảng {table_name}: {e}")
+            return None
         finally:
             conn.close()
 

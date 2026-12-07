@@ -62,7 +62,7 @@ jobs:
       - name: Lint Backend with Ruff
         run: ruff check backend/app --select=E9,F63,F7,F82
 
-      - name: Run Backend Unit Tests (59+ Core Tests)
+      - name: Run Backend Unit & Security Tests
         env:
           PYTHONPATH: backend
           JWT_SECRET_KEY: ci-test-secret-key-for-automated-github-actions-0123456789
@@ -82,7 +82,8 @@ jobs:
             backend/tests/test_few_shot_dail_sql.py \
             backend/tests/test_introspection.py \
             backend/tests/test_duckdb_warehouse.py \
-            backend/tests/test_api_endpoints.py
+            backend/tests/test_api_endpoints.py \
+            backend/tests/test_security.py
 
   # =========================================================================
   # 3. DOCKER BUILD VALIDATION

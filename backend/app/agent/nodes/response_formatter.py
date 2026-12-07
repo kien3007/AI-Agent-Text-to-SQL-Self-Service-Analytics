@@ -1,5 +1,5 @@
 """
-Response Formatter Node (Node 7 - Model 1: Qwen 3 Reasoner).
+Response Formatter Node (Node 7 - Model 1: Reasoner, mặc định Qwen2.5-72B-Instruct).
 Định dạng dữ liệu đầu ra:
 1. Chuẩn hóa hiển thị tiền tệ VNĐ (tỷ, triệu), diện tích (m2), tỷ lệ phần trăm.
 2. Sinh cấu hình biểu đồ động Recharts JSON với nhãn tiếng Việt có dấu.

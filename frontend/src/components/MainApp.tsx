@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { fetchWithAuth } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import { Sidebar, SidebarTab } from '@/components/Sidebar';
 import { Topbar } from '@/components/Topbar';
@@ -77,7 +78,7 @@ export default function MainApp({ initialTab = 'chat' }: MainAppProps) {
 
   const fetchDomains = async () => {
     try {
-      const res = await fetch('/api/domains');
+      const res = await fetchWithAuth('/api/domains');
       if (res.ok) {
         const data = await res.json();
         setDomains(data.domains || []);

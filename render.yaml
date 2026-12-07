@@ -23,8 +23,9 @@ services:
         value: production
       - key: APP_HOST
         value: 0.0.0.0
+      # Production không chấp nhận "*": liệt kê domain frontend thật (phân tách bằng dấu phẩy)
       - key: CORS_ORIGINS
-        value: "*"
+        value: https://text2sql-frontend.onrender.com
       # Tự động tạo JWT Secret ngẫu nhiên 32-byte an toàn
       - key: JWT_SECRET_KEY
         generateValue: true
@@ -51,15 +52,18 @@ services:
         value: "0.1"
       - key: LLM_MAX_TOKENS
         value: "2048"
-      # Tài khoản mặc định hệ thống
+      # Tài khoản khởi tạo: mật khẩu sinh ngẫu nhiên, xem trong Render Dashboard → Environment
       - key: ANALYST_USERNAME
         value: analyst
       - key: ANALYST_PASSWORD
-        value: analyst123
+        generateValue: true
       - key: ADMIN_USERNAME
         value: admin
       - key: ADMIN_PASSWORD
-        value: admin123
+        generateValue: true
+      # Email Supabase được cấp quyền admin (phân tách bằng dấu phẩy)
+      - key: ADMIN_EMAILS
+        sync: false
 
   # ============================================================================
   # 2. FRONTEND SERVICE (Next.js 16 + React 19 + TailwindCSS)
